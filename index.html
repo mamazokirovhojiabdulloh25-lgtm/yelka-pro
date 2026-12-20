@@ -9,7 +9,7 @@
     #hud{position:fixed;top:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;z-index:10}
     button{background:#222;color:#fff;border:1px solid #555;padding:7px 11px;border-radius:8px;font-size:12px}
     button.active{background:#1e6;color:#000;border-color:#1e6;font-weight:700}
-    #bar{position:fixed;bottom:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:rgba(0,0,0,.75);padding:8px;border-radius:8px;font-size:12px}
+    #bar{position:fixed;bottom:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:rgba(0,0,0,.78);padding:8px;border-radius:8px;font-size:12px}
   </style>
 </head>
 <body>
@@ -19,6 +19,7 @@
     <button data-ex="front">Oldinga ko‘tarish</button>
     <button data-ex="pike">Pike otjimaniya</button>
     <button data-ex="dust">Changni qoqish</button>
+    <button id="camBack">Orqa/Yon kamera</button>
   </div>
   <div id="bar">
     <span id="status">Yuklanyapti...</span>
@@ -34,7 +35,7 @@
     const statusEl = document.getElementById('status');
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 100);
-    camera.position.set(1.9, 1.35, 2.7);
+    camera.position.set(1.6, 1.25, -2.3);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -47,15 +48,16 @@
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x333333, 1.8));
     const dir = new THREE.DirectionalLight(0xffffff, 1.5);
-    dir.position.set(2, 4, 3);
+    dir.position.set(-2, 4, -3);
     scene.add(dir);
 
     let root = null;
     const bones = {};
     const restQuat = {};
     let currentEx = 'idle';
-    let hipsSign = -1;
+    let hipsSign = 1;
     let armSign = 1;
+    let backView = true;
 
     new GLTFLoader().load('./model.glb', (gltf) => {
       root = gltf.scene;
@@ -75,25 +77,32 @@
       statusEl.textContent = 'Tayyor';
     });
 
-    const applyAxisAngle = (bone, axis, angle) => {
+    const targetQuat = new Map();
+    const setTargetLocal = (bone, x, y, z) => {
       if (!bone) return;
-      const q = new THREE.Quaternion().setFromAxisAngle(axis, angle);
-      bone.quaternion.premultiply(q);
+      const base = restQuat[bone.name];
+      const delta = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'XYZ'));
+      targetQuat.set(bone.name, base.clone().multiply(delta));
     };
 
-    document.querySelectorAll('#hud button').forEach(btn => {
+    document.querySelectorAll('#hud button[data-ex]').forEach(btn => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#hud button').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('#hud button[data-ex]').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         currentEx = btn.dataset.ex;
       });
     });
 
+    document.getElementById('camBack').onclick = () => {
+      backView = !backView;
+      if (backView) camera.position.set(1.6, 1.25, -2.3);
+      else camera.position.set(1.9, 1.35, 2.7);
+      controls.update();
+    };
+
     document.getElementById('flipHips').onclick = () => { hipsSign *= -1; };
     document.getElementById('flipArm').onclick = () => { armSign *= -1; };
 
-    const X = new THREE.Vector3(1, 0, 0);
-    const Z = new THREE.Vector3(0, 0, 1);
     const clock = new THREE.Clock();
 
     function loop() {
@@ -101,7 +110,10 @@
       const t = clock.getElapsedTime();
 
       if (root) {
-        for (const name in bones) bones[name].quaternion.copy(restQuat[name]);
+        targetQuat.clear();
+        for (const name in bones) {
+          targetQuat.set(name, restQuat[name].clone());
+        }
 
         const hips = bones['Hips_01'];
         const spine = bones['Spine_02'] || bones['Spine1_03'];
@@ -113,42 +125,48 @@
         const wave = (Math.sin(t * 2.4) + 1) * 0.5;
 
         if (currentEx === 'side') {
-          const down = 1.25 - wave * 1.15;
-          applyAxisAngle(lArm, Z, down * armSign);
-          applyAxisAngle(rArm, Z, -down * armSign);
+          const down = 1.2 - wave * 1.1;
+          setTargetLocal(lArm, 0, 0, down * armSign);
+          setTargetLocal(rArm, 0, 0, -down * armSign);
         } else if (currentEx === 'front') {
-          const lift = wave * 1.35;
-          applyAxisAngle(lArm, Z, 1.15 * armSign);
-          applyAxisAngle(rArm, Z, -1.15 * armSign);
-          applyAxisAngle(lArm, X, -lift);
-          applyAxisAngle(rArm, X, -lift);
+          const lift = wave * 1.25;
+          setTargetLocal(lArm, -lift * armSign, 0, 1.1);
+          setTargetLocal(rArm, -lift * armSign, 0, -1.1);
         } else if (currentEx === 'pike') {
-          applyAxisAngle(hips, X, 1.15 * hipsSign);
-          applyAxisAngle(lArm, Z, 0.55);
-          applyAxisAngle(rArm, Z, -0.55);
-          applyAxisAngle(lArm, X, -1.35 - wave * 0.25);
-          applyAxisAngle(rArm, X, -1.35 - wave * 0.25);
-          applyAxisAngle(lFore, X, -wave * 0.6);
-          applyAxisAngle(rFore, X, -wave * 0.6);
+          // V-shaklli Pike: sonlar yuqorida, tana pastga-oldinga
+          setTargetLocal(hips, 0.95 * hipsSign, 0, 0);
+          setTargetLocal(spine, 0.25 * hipsSign, 0, 0);
+          setTargetLocal(lArm, -1.1 * armSign, 0, 0.45);
+          setTargetLocal(rArm, -1.1 * armSign, 0, -0.45);
+          setTargetLocal(lFore, -0.35 - wave * 0.55, 0, 0);
+          setTargetLocal(rFore, -0.35 - wave * 0.55, 0, 0);
         } else if (currentEx === 'dust') {
-          applyAxisAngle(spine, X, 0.25 * hipsSign);
-          applyAxisAngle(lArm, Z, 1.05 * armSign);
-          applyAxisAngle(rArm, Z, -1.05 * armSign);
+          // Engashish + orqaga borib dumbaga aniq tushadigan zarba
+          const phase = (t * 2.0) % 1;
+          const strike = phase < 0.65
+            ? (phase / 0.65) * 0.55                 // orqaga tortish
+            : 0.55 - Math.pow((phase - 0.65) / 0.35, 2.2) * 1.25; // keskin zarba
 
-          const phase = (t * 2.2) % 1;
-          const hit = phase < 0.72
-            ? (phase / 0.72) * 0.45
-            : 0.45 - Math.pow((phase - 0.72) / 0.28, 3) * 0.95;
-
-          const impact = phase >= 0.72
-            ? Math.sin(((phase - 0.72) / 0.28) * Math.PI)
+          const impact = phase >= 0.65
+            ? Math.sin(((phase - 0.65) / 0.35) * Math.PI)
             : 0;
 
-          applyAxisAngle(rArm, X, hit * hipsSign);
-          applyAxisAngle(rFore, X, -0.55 - Math.max(0, -hit) * 0.6);
+          setTargetLocal(hips, (0.38 + impact * 0.14) * hipsSign, 0, impact * 0.05 * armSign);
+          setTargetLocal(spine, 0.22 * hipsSign, 0, 0);
 
-          applyAxisAngle(hips, X, impact * 0.14 * hipsSign);
-          applyAxisAngle(hips, Z, impact * 0.06 * armSign);
+          // Chap qo'l yonboshni ushlab turadi
+          setTargetLocal(lArm, 0.2 * armSign, 0, 1.15);
+          setTargetLocal(lFore, -0.7, 0, 0);
+
+          // O'ng qo'l orqa-pastga (dumba) yo'nalishida uradi
+          setTargetLocal(rArm, strike * armSign, -0.35 * armSign, -0.85);
+          setTargetLocal(rFore, -0.85 - Math.max(0, -strike) * 0.5, 0, 0);
+        }
+
+        // Silliq o'tish (sakrashsiz)
+        for (const name in bones) {
+          const tq = targetQuat.get(name);
+          if (tq) bones[name].quaternion.slerp(tq, 0.22);
         }
       }
       renderer.render(scene, camera);
